@@ -2463,10 +2463,29 @@ loadSaved();
 
 })();
 
-document.getElementById("photoLightbox").addEventListener("click",closePhotoLightbox);
-document.getElementById("photoLightboxClose").addEventListener("click",closePhotoLightbox);
-document.getElementById("photoLightboxImage").addEventListener("click",e=>e.stopPropagation());
-document.addEventListener("keydown",e=>{if(e.key==="Escape")closePhotoLightbox();});
+
+document.getElementById("photoLightbox").addEventListener("click", () => {
+  document.getElementById("photoLightbox").classList.remove("open");
+  document.getElementById("photoLightbox").setAttribute("aria-hidden", "true");
+  document.getElementById("photoLightboxImage").removeAttribute("src");
+});
+
+document.getElementById("photoLightboxClose").addEventListener("click", () => {
+  document.getElementById("photoLightbox").classList.remove("open");
+  document.getElementById("photoLightbox").setAttribute("aria-hidden", "true");
+  document.getElementById("photoLightboxImage").removeAttribute("src");
+});
+
+document.getElementById("photoLightboxImage").addEventListener("click", e => e.stopPropagation());
+
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && document.getElementById("photoLightbox").classList.contains("open")) {
+    document.getElementById("photoLightbox").classList.remove("open");
+    document.getElementById("photoLightbox").setAttribute("aria-hidden", "true");
+    document.getElementById("photoLightboxImage").removeAttribute("src");
+  }
+});
+
 
 </script>
 </body>
