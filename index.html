@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="de">
 <head>
@@ -452,6 +451,27 @@ hr {
   font-size:12px;
 }
 .canvas-tools button:hover {background:#f2f2f5}
+.canvas-tools button[aria-pressed="true"] {
+  background:var(--green-soft);
+  color:var(--green-dark);
+}
+.selection-frame {
+  position:absolute;
+  z-index:4;
+  display:none;
+  pointer-events:none;
+  border:1px solid var(--green);
+  background:rgba(52,118,90,.13);
+  border-radius:3px;
+}
+.selection-count {
+  align-self:center;
+  color:var(--green-dark);
+  font-size:11px;
+  padding:0 6px;
+  white-space:nowrap;
+}
+.selection-count[hidden] {display:none}
 .zoom {
   position:absolute;
   right:15px;
@@ -731,7 +751,8 @@ hr {
   .actions {width:100%;gap:6px}
   .actions button {font-size:11px;padding:8px 10px}
   .workspace {height:calc(100dvh - 116px)}
-  .canvas-tools {left:9px;top:9px}
+  .canvas-tools {left:9px;top:9px;right:9px;flex-wrap:wrap;width:max-content;max-width:calc(100% - 18px)}
+  .canvas-tools button {padding:7px 8px;font-size:11px}
   .zoom {right:9px;bottom:9px}
   .sidebar {
     top:116px;
@@ -784,11 +805,15 @@ hr {
     <div class="canvas-tools">
       <button id="fitBtn">⌖ Ansicht</button>
       <button id="resetBtn">↺ Beispiel</button>
+      <button id="selectModeBtn" aria-pressed="true" title="Auswahlrahmen ziehen">Auswahl</button>
+      <button id="panModeBtn" aria-pressed="false" title="Arbeitsfläche verschieben">Verschieben</button>
+      <span class="selection-count" id="selectionCount" hidden></span>
     </div>
     <div class="world" id="world">
       <svg id="links"></svg>
       <div id="nodes"></div>
     </div>
+    <div class="selection-frame" id="selectionFrame" aria-hidden="true"></div>
     <div class="empty-hint" id="emptyHint">
       <strong>Deine Familiengeschichte beginnt hier</strong>
       Füge deine erste Person hinzu.
@@ -979,6 +1004,10 @@ const links = $("links");
 let people = [];
 let relations = [];
 let selected = null;
+let selectedCards = new Set();
+let selectionDrag = null;
+let canvasMode = window.matchMedia("(pointer: coarse)").matches ? "pan" : "select";
+let spaceDown = false;
 let selectedRelation = null;
 let selectedMembers = [];
 let selectedRelationColor = "#8da094";
@@ -1034,6 +1063,7 @@ function example() {
   }];
   nextId = 5;
   selected = null;
+  selectedCards.clear();
   selectedRelation = null;
   selectedMembers = [];
   render();
@@ -1114,7 +1144,7 @@ function render() {
   people.forEach(p => {
     const el = document.createElement("div");
     el.className = "person";
-    if (selected === p.id) el.classList.add("selected");
+    if (selectedCards.has(p.id)) el.classList.add("selected");
     el.dataset.id = p.id;
     el.dataset.tone = colors.includes(p.tone) ? p.tone : "white";
     el.style.left = p.x+"px";
@@ -1312,6 +1342,9 @@ function syncColorButtons() {
 }
 
 function syncPanel() {
+  const count = selectedCards.size;
+  $("selectionCount").hidden = count < 2;
+  $("selectionCount").textContent = count + " ausgewählt";
   const hasPerson = selected !== null;
   const hasRelation = selectedRelation !== null;
 
@@ -1361,11 +1394,12 @@ function selectRelation(id) {
 
   selectedRelation = id;
   selected = null;
+  selectedCards.clear();
   selectedMembers = [...r.members];
   selectedRelationColor = r.color || "#8da094";
 
   syncPanel();
-  drawLinks();
+  render();
 }
 
 function persist() {
@@ -1399,6 +1433,7 @@ function addPerson() {
   });
 
   selected = id;
+  selectedCards = new Set([id]);
   selectedRelation = null;
   selectedMembers = [id];
 
@@ -1481,6 +1516,7 @@ $("createRelationBtn").onclick = () => {
 
   selectedRelation = r.id;
   selected = null;
+  selectedCards.clear();
   selectedMembers = [...members];
 
   render();
@@ -1500,6 +1536,7 @@ $("deletePersonBtn").onclick = () => {
     .filter(r => r.members.length >= 2);
 
   selected = null;
+  selectedCards.clear();
   selectedRelation = null;
   selectedMembers = [];
 
@@ -1522,6 +1559,7 @@ $("deleteRelationBtn").onclick = () => {
 
 function selectPerson(id) {
   selected = id;
+  selectedCards = new Set([id]);
   selectedRelation = null;
   selectedMembers = [id];
   syncPanel();
@@ -1536,14 +1574,17 @@ function startMove(id,e) {
   const p = getPerson(id);
   if (!p) return;
 
-  selectPerson(id);
+  if (!selectedCards.has(id)) selectPerson(id);
 
   drag = {
-    id,
+    pointerId:e.pointerId,
     startX:e.clientX,
     startY:e.clientY,
-    origX:p.x,
-    origY:p.y
+    cards:people.filter(person => selectedCards.has(person.id))
+      .map(person => ({id:person.id,x:person.x,y:person.y})),
+    hubs:selectedCards.size > 1 ? relations.filter(r =>
+      r.point && r.members.length >= 2 && r.members.every(member => selectedCards.has(member))
+    ).map(r => ({id:r.id,x:r.point.x,y:r.point.y})) : []
   };
 }
 
@@ -1593,6 +1634,7 @@ function finishRelation(e) {
       r.point = defaultRelationPoint(r.members.map(getPerson));
       relations.push(r);
       selected = null;
+      selectedCards.clear();
       selectedRelation = r.id;
       selectedMembers = [...r.members];
       selectedRelationColor = r.color;
@@ -1623,6 +1665,99 @@ function moveHubToPointer(e) {
   hubDrag.moved = true;
 }
 
+// Mehrfachauswahl: Karten markieren, ohne die Beziehungsauswahl zu verändern.
+function setCardSelection(ids) {
+  selectedCards = new Set(ids);
+  selected = selectedCards.size === 1 ? [...selectedCards][0] : null;
+  selectedRelation = null;
+  selectedMembers = [...selectedCards];
+  syncPanel();
+  render();
+}
+
+function setCanvasMode(mode) {
+  canvasMode = mode;
+  $("selectModeBtn").setAttribute("aria-pressed",String(mode === "select"));
+  $("panModeBtn").setAttribute("aria-pressed",String(mode === "pan"));
+}
+$("selectModeBtn").onclick = () => setCanvasMode("select");
+$("panModeBtn").onclick = () => setCanvasMode("pan");
+setCanvasMode(canvasMode);
+
+function startSelection(e) {
+  capturePointer(e);
+  selectionDrag = {
+    pointerId:e.pointerId,
+    startX:e.clientX,
+    startY:e.clientY,
+    base:new Set(e.ctrlKey || e.metaKey || e.shiftKey ? selectedCards : []),
+    result:new Set(),
+    moved:false
+  };
+}
+
+function updateSelection(e) {
+  const d = selectionDrag;
+  if (!d || d.pointerId !== e.pointerId) return;
+  if (!d.moved && Math.hypot(e.clientX-d.startX,e.clientY-d.startY) < 4) return;
+  d.moved = true;
+  const rect = canvas.getBoundingClientRect();
+  const left = Math.min(d.startX,e.clientX);
+  const right = Math.max(d.startX,e.clientX);
+  const top = Math.min(d.startY,e.clientY);
+  const bottom = Math.max(d.startY,e.clientY);
+  const frame = $("selectionFrame");
+  Object.assign(frame.style,{
+    display:"block",
+    left:(left-rect.left)+"px",
+    top:(top-rect.top)+"px",
+    width:(right-left)+"px",
+    height:(bottom-top)+"px"
+  });
+  d.result = new Set(d.base);
+  nodes.querySelectorAll(".person").forEach(card => {
+    const b = card.getBoundingClientRect();
+    const id = Number(card.dataset.id);
+    if (b.right >= left && b.left <= right && b.bottom >= top && b.top <= bottom) {
+      d.result.add(id);
+    }
+    card.classList.toggle("selected",d.result.has(id));
+  });
+}
+
+function cancelSelection() {
+  selectionDrag = null;
+  $("selectionFrame").style.display = "none";
+  nodes.querySelectorAll(".person").forEach(card => {
+    card.classList.toggle("selected",selectedCards.has(Number(card.dataset.id)));
+  });
+}
+
+function startBackground(e) {
+  if (canvasMode === "pan" || spaceDown || e.button === 1) startPan(e);
+  else startSelection(e);
+}
+
+document.addEventListener("keydown",e => {
+  if (e.target.closest?.("input,textarea,button,[contenteditable]") ||
+      $("profileOverlay").classList.contains("open") ||
+      $("exportOverlay").classList.contains("open")) return;
+  if (e.code === "Space") {
+    spaceDown = true;
+    e.preventDefault();
+  }
+  if (e.key === "Escape" && (selectedCards.size || selectionDrag)) {
+    cancelSelection();
+    setCardSelection([]);
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+    e.preventDefault();
+    setCardSelection(people.map(person => person.id));
+  }
+});
+document.addEventListener("keyup",e => { if (e.code === "Space") spaceDown = false; });
+window.addEventListener("blur",() => { spaceDown = false; });
+
 // Die freie Zeichenfläche lässt sich in alle Richtungen bewegen.
 function startPan(e) {
   capturePointer(e);
@@ -1639,6 +1774,7 @@ function startPan(e) {
 canvas.addEventListener("pointerdown",e => {
   const card = e.target.closest(".person");
   if (e.target.closest(".profile-open, .canvas-tools, .zoom")) return;
+  suppressClick = false;
 
   if (e.pointerType === "pen") {
     if (card) {
@@ -1660,6 +1796,7 @@ canvas.addEventListener("pointerdown",e => {
       resizeDrag = null;
       hubDrag = null;
       panDrag = null;
+      cancelSelection();
 
       const pts = [...touchPoints.values()];
       const rect = canvas.getBoundingClientRect();
@@ -1687,20 +1824,29 @@ canvas.addEventListener("pointerdown",e => {
       if (e.target.closest(".resize-handle")) startResize(id,e);
       else startMove(id,e);
     } else if (touchPoints.size === 1) {
-      startPan(e);
+      startBackground(e);
     }
     return;
   }
 
-  if (e.pointerType === "mouse" && e.button === 0) {
-    if (card) {
+  if (e.pointerType === "mouse" && (e.button === 0 || e.button === 1)) {
+    if (e.button === 1 || spaceDown) {
+      e.preventDefault();
+      startPan(e);
+    } else if (card) {
       capturePointer(e);
       const id = Number(card.dataset.id);
 
-      if (e.target.closest(".resize-handle")) startResize(id,e);
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+        const ids = new Set(selectedCards);
+        if (ids.has(id)) ids.delete(id);
+        else ids.add(id);
+        setCardSelection(ids);
+        suppressClick = true;
+      } else if (e.target.closest(".resize-handle")) startResize(id,e);
       else startMove(id,e);
     } else {
-      startPan(e);
+      startBackground(e);
     }
   }
 },{passive:false});
@@ -1764,6 +1910,11 @@ canvas.addEventListener("pointermove",e => {
     if (touchPoints.size !== 1) return;
   }
 
+  if (selectionDrag && selectionDrag.pointerId === e.pointerId) {
+    updateSelection(e);
+    return;
+  }
+
   if (panDrag && panDrag.pointerId === e.pointerId) {
     const dx = e.clientX-panDrag.startX;
     const dy = e.clientY-panDrag.startY;
@@ -1802,19 +1953,24 @@ canvas.addEventListener("pointermove",e => {
     return;
   }
 
-  if (drag) {
-    const p = getPerson(drag.id);
-    if (!p) return;
-
-    p.x = drag.origX+(e.clientX-drag.startX)/scale;
-    p.y = drag.origY+(e.clientY-drag.startY)/scale;
-
-    const el = nodes.querySelector(`[data-id="${p.id}"]`);
-
-    if (el) {
-      el.style.left = p.x+"px";
-      el.style.top = p.y+"px";
-    }
+  if (drag && drag.pointerId === e.pointerId) {
+    const dx = (e.clientX-drag.startX)/scale;
+    const dy = (e.clientY-drag.startY)/scale;
+    drag.cards.forEach(original => {
+      const p = getPerson(original.id);
+      if (!p) return;
+      p.x = original.x+dx;
+      p.y = original.y+dy;
+      const el = nodes.querySelector(`[data-id="${p.id}"]`);
+      if (el) {
+        el.style.left = p.x+"px";
+        el.style.top = p.y+"px";
+      }
+    });
+    drag.hubs.forEach(original => {
+      const r = relations.find(relation => relation.id === original.id);
+      if (r) r.point = {x:original.x+dx,y:original.y+dy};
+    });
 
     drawLinks();
     suppressClick = true;
@@ -1822,6 +1978,25 @@ canvas.addEventListener("pointermove",e => {
 });
 
 function finishPointer(e) {
+  if (selectionDrag && selectionDrag.pointerId === e.pointerId) {
+    updateSelection(e);
+    const d = selectionDrag;
+    cancelSelection();
+    touchPoints.delete(e.pointerId);
+    setCardSelection(d.moved ? d.result : d.base);
+    suppressClick = true;
+    setTimeout(() => {suppressClick = false},150);
+    return;
+  }
+
+  if (drag && drag.pointerId === e.pointerId) {
+    drag = null;
+    touchPoints.delete(e.pointerId);
+    persist();
+    suppressClick = true;
+    setTimeout(() => {suppressClick = false},150);
+    return;
+  }
   if (panDrag && panDrag.pointerId === e.pointerId) {
     const moved = panDrag.moved;
     panDrag = null;
@@ -1830,6 +2005,7 @@ function finishPointer(e) {
       suppressClick = true;
     } else {
       selected = null;
+      selectedCards.clear();
       selectedRelation = null;
       selectedMembers = [];
       syncPanel();
@@ -1866,6 +2042,7 @@ function finishPointer(e) {
     pinch = null;
 
     if (touchPoints.size === 0) persist();
+    suppressClick = true;
     return;
   }
 
@@ -1890,6 +2067,7 @@ canvas.addEventListener("pointercancel",e => {
   hubDrag = null;
   pinch = null;
   panDrag = null;
+  cancelSelection();
   drawLinks();
 });
 
@@ -1906,6 +2084,7 @@ canvas.addEventListener("click",e => {
     e.target === nodes
   ) {
     selected = null;
+    selectedCards.clear();
     selectedRelation = null;
     selectedMembers = [];
     syncPanel();
@@ -2457,6 +2636,7 @@ $("fileInput").onchange = e => {
         .filter(r=>r.members.length>=2);
 
       selected = null;
+      selectedCards.clear();
       selectedRelation = null;
       selectedMembers = [];
 
@@ -2519,6 +2699,7 @@ function loadSaved() {
       : [];
 
     selected = null;
+    selectedCards.clear();
     selectedRelation = null;
     selectedMembers = [];
 
