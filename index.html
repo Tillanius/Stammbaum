@@ -140,6 +140,7 @@ header {
   left:0;
   top:0;
   transform-origin:0 0;
+  overflow:visible;
 }
 #links {
   position:absolute;
@@ -991,6 +992,7 @@ let hubDrag = null;
 let touchPoints = new Map();
 let pinch = null;
 let suppressClick = false;
+let panDrag = null;
 
 const colors = ["white","sage","blue","rose","sand","lavender"];
 
@@ -1378,6 +1380,11 @@ function persist() {
 function addPerson() {
   const id = nextId++;
 
+  // Neue Personen erscheinen im aktuell sichtbaren Bereich.
+  const rect = canvas.getBoundingClientRect();
+  const visibleWidth = window.innerWidth > 850
+    ? Math.max(100,workspace.clientWidth-330) : rect.width;
+
   people.push({
     id,
     name:"Neue Person",
@@ -1385,8 +1392,8 @@ function addPerson() {
     birth:"",
     death:"",
     tone:"white",
-    x:250+Math.random()*400,
-    y:200+Math.random()*300,
+    x:(visibleWidth/2-offset.x)/scale-95,
+    y:(rect.height/2-offset.y)/scale-56,
     w:190,
     h:112
   });
@@ -1616,14 +1623,29 @@ function moveHubToPointer(e) {
   hubDrag.moved = true;
 }
 
+// Die freie Zeichenfläche lässt sich in alle Richtungen bewegen.
+function startPan(e) {
+  capturePointer(e);
+  panDrag = {
+    pointerId:e.pointerId,
+    startX:e.clientX,
+    startY:e.clientY,
+    origX:offset.x,
+    origY:offset.y,
+    moved:false
+  };
+}
+
 canvas.addEventListener("pointerdown",e => {
   const card = e.target.closest(".person");
-  if (e.target.closest(".profile-open")) return;
+  if (e.target.closest(".profile-open, .canvas-tools, .zoom")) return;
 
   if (e.pointerType === "pen") {
     if (card) {
       e.preventDefault();
       startRelation(Number(card.dataset.id),e);
+    } else {
+      startPan(e);
     }
     return;
   }
@@ -1637,11 +1659,13 @@ canvas.addEventListener("pointerdown",e => {
       drag = null;
       resizeDrag = null;
       hubDrag = null;
+      panDrag = null;
 
       const pts = [...touchPoints.values()];
+      const rect = canvas.getBoundingClientRect();
       const center = {
-        x:(pts[0].x+pts[1].x)/2,
-        y:(pts[0].y+pts[1].y)/2
+        x:(pts[0].x+pts[1].x)/2-rect.left,
+        y:(pts[0].y+pts[1].y)/2-rect.top
       };
 
       const distance = Math.hypot(
@@ -1650,7 +1674,7 @@ canvas.addEventListener("pointerdown",e => {
       );
 
       pinch = {
-        distance,
+        distance:Math.max(1,distance),
         scale,
         worldX:(center.x-offset.x)/scale,
         worldY:(center.y-offset.y)/scale
@@ -1662,16 +1686,22 @@ canvas.addEventListener("pointerdown",e => {
       const id = Number(card.dataset.id);
       if (e.target.closest(".resize-handle")) startResize(id,e);
       else startMove(id,e);
+    } else if (touchPoints.size === 1) {
+      startPan(e);
     }
     return;
   }
 
-  if (e.pointerType === "mouse" && card) {
-    capturePointer(e);
-    const id = Number(card.dataset.id);
+  if (e.pointerType === "mouse" && e.button === 0) {
+    if (card) {
+      capturePointer(e);
+      const id = Number(card.dataset.id);
 
-    if (e.target.closest(".resize-handle")) startResize(id,e);
-    else startMove(id,e);
+      if (e.target.closest(".resize-handle")) startResize(id,e);
+      else startMove(id,e);
+    } else {
+      startPan(e);
+    }
   }
 },{passive:false});
 
@@ -1712,9 +1742,10 @@ canvas.addEventListener("pointermove",e => {
 
     if (touchPoints.size === 2 && pinch) {
       const pts = [...touchPoints.values()];
+      const rect = canvas.getBoundingClientRect();
       const center = {
-        x:(pts[0].x+pts[1].x)/2,
-        y:(pts[0].y+pts[1].y)/2
+        x:(pts[0].x+pts[1].x)/2-rect.left,
+        y:(pts[0].y+pts[1].y)/2-rect.top
       };
 
       const distance = Math.hypot(
@@ -1731,6 +1762,18 @@ canvas.addEventListener("pointermove",e => {
     }
 
     if (touchPoints.size !== 1) return;
+  }
+
+  if (panDrag && panDrag.pointerId === e.pointerId) {
+    const dx = e.clientX-panDrag.startX;
+    const dy = e.clientY-panDrag.startY;
+    if (panDrag.moved || Math.hypot(dx,dy) > 3) {
+      panDrag.moved = true;
+      offset.x = panDrag.origX+dx;
+      offset.y = panDrag.origY+dy;
+      applyTransform();
+    }
+    return;
   }
 
   if (resizeDrag) {
@@ -1763,8 +1806,8 @@ canvas.addEventListener("pointermove",e => {
     const p = getPerson(drag.id);
     if (!p) return;
 
-    p.x = Math.max(0,drag.origX+(e.clientX-drag.startX)/scale);
-    p.y = Math.max(0,drag.origY+(e.clientY-drag.startY)/scale);
+    p.x = drag.origX+(e.clientX-drag.startX)/scale;
+    p.y = drag.origY+(e.clientY-drag.startY)/scale;
 
     const el = nodes.querySelector(`[data-id="${p.id}"]`);
 
@@ -1779,6 +1822,23 @@ canvas.addEventListener("pointermove",e => {
 });
 
 function finishPointer(e) {
+  if (panDrag && panDrag.pointerId === e.pointerId) {
+    const moved = panDrag.moved;
+    panDrag = null;
+    touchPoints.delete(e.pointerId);
+    if (moved) {
+      suppressClick = true;
+    } else {
+      selected = null;
+      selectedRelation = null;
+      selectedMembers = [];
+      syncPanel();
+      render();
+    }
+    setTimeout(() => {suppressClick = false},150);
+    return;
+  }
+
   if (hubDrag && hubDrag.pointerId === e.pointerId) {
     const moved = hubDrag.moved;
     hubDrag = null;
@@ -1829,6 +1889,7 @@ canvas.addEventListener("pointercancel",e => {
   relationDrag = null;
   hubDrag = null;
   pinch = null;
+  panDrag = null;
   drawLinks();
 });
 
@@ -1973,6 +2034,13 @@ function closePhotoLightbox(){
   if(image)image.removeAttribute("src");
 }
 
+$("photoLightbox").addEventListener("click",closePhotoLightbox);
+$("photoLightboxClose").addEventListener("click",e => {
+  e.stopPropagation();
+  closePhotoLightbox();
+});
+$("photoLightboxImage").addEventListener("click",e=>e.stopPropagation());
+
 function renderProfilePhotos() {
   const p = getPerson(activeProfileId);
   const grid = $("profilePhotoGrid");
@@ -2035,7 +2103,12 @@ $("profilePhotoInput").onchange = async e => {
 $("profileBackBtn").onclick = closeProfile;
 $("profileDoneBtn").onclick = closeProfile;
 document.addEventListener("keydown",e => {
-  if (e.key === "Escape" && $("profileOverlay").classList.contains("open")) closeProfile();
+  if (e.key !== "Escape") return;
+  if ($("photoLightbox").classList.contains("open")) {
+    closePhotoLightbox();
+  } else if ($("profileOverlay").classList.contains("open")) {
+    closeProfile();
+  }
 });
 
 /* EXPORT-MENÜ */
@@ -2120,8 +2193,8 @@ function createExportElement() {
     maxY = Math.max(maxY,point.y+30);
   });
 
-  minX = Math.max(0,minX-padding);
-  minY = Math.max(0,minY-padding);
+  minX -= padding;
+  minY -= padding;
   maxX += padding;
   maxY += padding;
 
@@ -2179,6 +2252,7 @@ function createExportElement() {
     top:${-minY}px;
     width:4000px;
     height:3000px;
+    overflow:visible;
     pointer-events:none;
   `;
 
@@ -2462,30 +2536,6 @@ window.addEventListener("resize",applyTransform);
 loadSaved();
 
 })();
-
-
-document.getElementById("photoLightbox").addEventListener("click", () => {
-  document.getElementById("photoLightbox").classList.remove("open");
-  document.getElementById("photoLightbox").setAttribute("aria-hidden", "true");
-  document.getElementById("photoLightboxImage").removeAttribute("src");
-});
-
-document.getElementById("photoLightboxClose").addEventListener("click", () => {
-  document.getElementById("photoLightbox").classList.remove("open");
-  document.getElementById("photoLightbox").setAttribute("aria-hidden", "true");
-  document.getElementById("photoLightboxImage").removeAttribute("src");
-});
-
-document.getElementById("photoLightboxImage").addEventListener("click", e => e.stopPropagation());
-
-document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && document.getElementById("photoLightbox").classList.contains("open")) {
-    document.getElementById("photoLightbox").classList.remove("open");
-    document.getElementById("photoLightbox").setAttribute("aria-hidden", "true");
-    document.getElementById("photoLightboxImage").removeAttribute("src");
-  }
-});
-
 
 </script>
 </body>
